@@ -90,6 +90,47 @@ def get_chain():
     return rag_chain.with_config(run_name="rag-chatbot")
 
 
+def get_chain_with_sources():
+    """
+    Same RAG chain, but returns {"answer": str, "sources": list[Document]}.
+
+    get_chain() pipes `retriever | format_docs`, which collapses the retrieved
+    Documents into one string and throws them away — so citations survive only
+    as text the LLM was asked to emit, and a caller cannot render source cards
+    or verify what was actually retrieved. This variant retrieves ONCE and
+    forwards the same Documents down both branches, so the sources returned are
+    provably the ones the answer was generated from.
+    """
+    retriever = build_retriever()
+    llm = get_llm()
+
+    chain = (
+        RunnableParallel({
+            "docs": retriever,
+            "question": RunnablePassthrough(),
+        })
+        | RunnablePassthrough.assign(context=lambda x: format_docs(x["docs"]))
+        | RunnableParallel({
+            "answer": RAG_PROMPT | llm | StrOutputParser(),
+            "sources": lambda x: x["docs"],
+        })
+    )
+    return chain.with_config(run_name="rag-chatbot-sources")
+
+
+def serialize_sources(docs: list) -> list[dict]:
+    """Flatten Documents into JSON-safe citation records for API responses."""
+    return [
+        {
+            "source": doc.metadata.get("source", "unknown"),
+            "page": doc.metadata.get("page"),
+            "chunk_index": doc.metadata.get("chunk_index"),
+            "excerpt": doc.page_content[:300].strip(),
+        }
+        for doc in docs
+    ]
+
+
 # ---------------------------------------------------------------------------
 # Conversational wrapper
 # ---------------------------------------------------------------------------
@@ -103,27 +144,34 @@ class ConversationalRAGChain:
     so retrieval always works on a self-contained question.
     """
 
-    def __init__(self):
-        self.chain = get_chain()
+    def __init__(self, with_sources: bool = False):
+        self.with_sources = with_sources
+        self.chain = get_chain_with_sources() if with_sources else get_chain()
         self.condense_chain = CONDENSE_PROMPT | get_llm() | StrOutputParser()
         self.history: list[tuple[str, str]] = []
 
-    def invoke(self, question: str) -> str:
-        if self.history:
-            history_str = "\n".join(
-                f"Human: {h}\nAssistant: {a}"
-                for h, a in self.history[-MAX_HISTORY_TURNS:]
-            )
-            standalone = self.condense_chain.invoke({
-                "chat_history": history_str,
-                "question": question,
-            })
-        else:
-            standalone = question
+    def condense(self, question: str) -> str:
+        """Rewrite a follow-up as a standalone question. Costs one LLM call."""
+        if not self.history:
+            return question
+        history_str = "\n".join(
+            f"Human: {h}\nAssistant: {a}"
+            for h, a in self.history[-MAX_HISTORY_TURNS:]
+        )
+        return self.condense_chain.invoke({
+            "chat_history": history_str,
+            "question": question,
+        })
 
-        answer = self.chain.invoke(standalone)
+    def invoke(self, question: str):
+        """
+        Returns a str, or {"answer", "sources"} when with_sources=True.
+        """
+        standalone = self.condense(question)
+        result = self.chain.invoke(standalone)
+        answer = result["answer"] if self.with_sources else result
         self.history.append((question, answer))
-        return answer
+        return result
 
     def clear_history(self):
         self.history = []
