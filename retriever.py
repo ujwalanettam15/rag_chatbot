@@ -23,56 +23,97 @@ from pathlib import Path
 
 from dotenv import load_dotenv
 from langchain_chroma import Chroma
+from langchain_core.callbacks import CallbackManagerForRetrieverRun
+from langchain_core.documents import Document
+from langchain_core.retrievers import BaseRetriever
 
 from config import (
     CHROMA_PATH,
     COHERE_API_KEY,
-    EMBEDDING_MODEL,
-    EMBEDDING_PROVIDER,
+    MIN_RESULTS_AFTER_FILTER,
     MMR_FETCH_K,
     MMR_LAMBDA,
+    RERANKER_PROVIDER,
     RETRIEVAL_STRATEGY,
     SCORE_THRESHOLD,
     TOP_K,
     USE_RERANKER,
 )
+from utils.embeddings import build_embeddings
 
 load_dotenv()
 
 
-# ---------------------------------------------------------------------------
-# Embedding factory (mirrors ingest.py)
-# ---------------------------------------------------------------------------
-
-def _build_embeddings():
-    if EMBEDDING_PROVIDER == "local":
-        from langchain_huggingface import HuggingFaceEmbeddings
-        return HuggingFaceEmbeddings(model_name=EMBEDDING_MODEL)
-    else:
-        from langchain_openai import OpenAIEmbeddings
-        return OpenAIEmbeddings(model=EMBEDDING_MODEL)
+# Backwards-compatible alias; the implementation now lives in utils/embeddings.py
+_build_embeddings = build_embeddings
 
 
 # ---------------------------------------------------------------------------
 # Score threshold filter
 # ---------------------------------------------------------------------------
 
-def _apply_score_threshold(docs_and_scores: list[tuple], threshold: float, min_results: int = 2):
+def distance_to_similarity(distance: float) -> float:
     """
-    Filter (doc, score) pairs below threshold.
-    Falls back to top min_results if too few pass.
-    Returns list of docs only.
+    Convert a Chroma distance into a 0-1 similarity.
+
+    Chroma's default space is cosine DISTANCE in [0, 2], where 0 is identical
+    and 2 is opposite. The previous implementation used `1 - distance`, which
+    yields negative values for anything past orthogonal and made comparison
+    against a 0-1 threshold meaningless. Cosine similarity is 1 - distance, so
+    mapping to [0, 1] is (2 - distance) / 2 == 1 - distance / 2.
+    """
+    return max(0.0, min(1.0, 1.0 - (distance / 2.0)))
+
+
+def _apply_score_threshold(
+    docs_and_scores: list[tuple], threshold: float, min_results: int = 2, verbose: bool = False
+):
+    """
+    Filter (doc, similarity) pairs below threshold, where similarity is 0-1.
+
+    Falls back to the top min_results when too few pass, so a strict threshold
+    degrades to "best effort" instead of returning nothing and forcing the model
+    into a refusal. Returns documents only.
     """
     passing = [(doc, score) for doc, score in docs_and_scores if score >= threshold]
 
     if len(passing) < min_results:
-        print(
-            f"  [WARNING] Only {len(passing)} chunk(s) above score threshold "
-            f"{threshold:.2f}. Falling back to top {min_results}."
-        )
+        if verbose:
+            print(
+                f"  [WARNING] Only {len(passing)} chunk(s) at or above similarity "
+                f"{threshold:.2f}. Falling back to top {min_results}."
+            )
         passing = docs_and_scores[:min_results]
 
     return [doc for doc, _ in passing]
+
+
+# ---------------------------------------------------------------------------
+# Threshold-aware retriever
+# ---------------------------------------------------------------------------
+
+class ScoreThresholdRetriever(BaseRetriever):
+    """
+    Similarity search that drops chunks below a similarity threshold.
+
+    vectorstore.as_retriever() gives no access to scores, so thresholding has to
+    happen here, against similarity_search_with_score. Scores are converted from
+    Chroma distance to 0-1 similarity first (see distance_to_similarity).
+    """
+
+    vectorstore: object
+    k: int = 5
+    threshold: float = 0.7
+    min_results: int = 2
+
+    model_config = {"arbitrary_types_allowed": True}
+
+    def _get_relevant_documents(
+        self, query: str, *, run_manager: CallbackManagerForRetrieverRun = None
+    ) -> list[Document]:
+        pairs = self.vectorstore.similarity_search_with_score(query, k=self.k)
+        scored = [(doc, distance_to_similarity(dist)) for doc, dist in pairs]
+        return _apply_score_threshold(scored, self.threshold, self.min_results)
 
 
 # ---------------------------------------------------------------------------
@@ -99,9 +140,14 @@ def build_retriever(strategy: str = RETRIEVAL_STRATEGY, chunks=None):
     )
 
     if strategy == "similarity":
-        base_retriever = vectorstore.as_retriever(
-            search_type="similarity",
-            search_kwargs={"k": TOP_K},
+        # ScoreThresholdRetriever rather than vectorstore.as_retriever(), so that
+        # SCORE_THRESHOLD actually applies on the path the app uses. Previously
+        # filtering lived only in retrieve(), which nothing called.
+        base_retriever = ScoreThresholdRetriever(
+            vectorstore=vectorstore,
+            k=TOP_K,
+            threshold=SCORE_THRESHOLD,
+            min_results=MIN_RESULTS_AFTER_FILTER,
         )
 
     elif strategy == "mmr":
@@ -145,19 +191,16 @@ def build_retriever(strategy: str = RETRIEVAL_STRATEGY, chunks=None):
     else:
         raise ValueError(f"Unknown retrieval strategy: '{strategy}'. Choose similarity | mmr | hybrid.")
 
-    # Optional Cohere reranking
-    if USE_RERANKER and COHERE_API_KEY:
-        from langchain.retrievers.contextual_compression import ContextualCompressionRetriever
-        from langchain_cohere import CohereRerank
+    # Optional reranking. Defaults to a local cross-encoder (no API key);
+    # RERANKER_PROVIDER=cohere still works if you have a key.
+    if USE_RERANKER:
+        from utils.rerank import wrap_with_reranker
 
-        compressor = CohereRerank(
-            model="rerank-english-v3.0",
-            top_n=TOP_K,
+        return wrap_with_reranker(
+            base_retriever,
+            provider=RERANKER_PROVIDER,
+            top_k=TOP_K,
             cohere_api_key=COHERE_API_KEY,
-        )
-        return ContextualCompressionRetriever(
-            base_compressor=compressor,
-            base_retriever=base_retriever,
         )
 
     return base_retriever

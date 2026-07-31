@@ -24,13 +24,18 @@ Design notes:
 
 import asyncio
 import json
+import shutil
+import tempfile
 import uuid
 from contextlib import asynccontextmanager
+from pathlib import Path
 
-from fastapi import FastAPI, HTTPException
+from fastapi import FastAPI, File, HTTPException, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
+
+from utils.embeddings import build_embeddings, store_dimensions
 
 import config
 from chain import (
@@ -73,6 +78,21 @@ def get_retriever():
     if _retriever is None:
         _retriever = build_retriever()
     return _retriever
+
+
+def _store():
+    """Direct Chroma handle for counting/writing, independent of retriever type."""
+    from langchain_chroma import Chroma
+    return Chroma(
+        persist_directory=config.CHROMA_PATH,
+        embedding_function=build_embeddings(),
+    )
+
+
+def _reset_retriever():
+    """Drop the cached retriever so newly ingested chunks become visible."""
+    global _retriever
+    _retriever = None
 
 
 # ---------------------------------------------------------------------------
@@ -140,21 +160,11 @@ def health():
 
     chunks, store_error = None, None
     try:
-        chunks = get_retriever().vectorstore._collection.count()
-    except AttributeError:
-        try:
-            from langchain_chroma import Chroma
-
-            from retriever import _build_embeddings
-            vs = Chroma(
-                persist_directory=config.CHROMA_PATH,
-                embedding_function=_build_embeddings(),
-            )
-            chunks = vs._collection.count()
-        except Exception as exc:  # noqa: BLE001
-            store_error = f"{type(exc).__name__}: {exc}"
+        chunks = _store()._collection.count()
     except Exception as exc:  # noqa: BLE001
         store_error = f"{type(exc).__name__}: {exc}"
+
+    store_dims = store_dimensions(config.CHROMA_PATH)
 
     return {
         "status": "ok" if (creds_ok and chunks) else "degraded",
@@ -177,9 +187,61 @@ def health():
             "strategy": config.RETRIEVAL_STRATEGY,
             "top_k": config.TOP_K,
         },
-        "store": {"chunks": chunks, "path": config.CHROMA_PATH, "error": store_error},
+        "store": {
+            "chunks": chunks,
+            "path": config.CHROMA_PATH,
+            "dims": store_dims,
+            # A mismatch here means retrieval is broken even though both halves
+            # look individually fine.
+            "dims_match": store_dims is None or store_dims == config.EMBEDDING_DIMS,
+            "error": store_error,
+        },
         "sessions": len(_sessions),
     }
+
+
+# ---------------------------------------------------------------------------
+# Ingestion
+# ---------------------------------------------------------------------------
+
+@app.post("/ingest")
+async def ingest_upload(file: UploadFile = File(...), strategy: str = "recursive"):
+    """
+    Upload a PDF and add it to the vector store.
+
+    Needs no LLM credentials — embeddings are local. Re-uploading the same
+    filename replaces its chunks rather than duplicating them, because
+    ingest.ingest() deletes existing chunks for that source first.
+    """
+    if not (file.filename or "").lower().endswith(".pdf"):
+        raise HTTPException(status_code=400, detail="Only .pdf uploads are supported.")
+
+    tmpdir = Path(tempfile.mkdtemp(prefix="rag_upload_"))
+    try:
+        target = tmpdir / Path(file.filename).name
+        with target.open("wb") as fh:
+            shutil.copyfileobj(file.file, fh)
+
+        from ingest import ingest
+
+        before = _store()._collection.count()
+        result = await asyncio.to_thread(ingest, str(tmpdir), None, strategy)
+        if result is None:
+            raise HTTPException(
+                status_code=422,
+                detail="No extractable text found — the PDF is likely scanned images and needs OCR.",
+            )
+        after = _store()._collection.count()
+        _reset_retriever()
+
+        return {
+            "filename": Path(file.filename).name,
+            "strategy": strategy,
+            "chunks_added": after - before,
+            "total_chunks": after,
+        }
+    finally:
+        shutil.rmtree(tmpdir, ignore_errors=True)
 
 
 # ---------------------------------------------------------------------------

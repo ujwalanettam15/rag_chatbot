@@ -34,12 +34,7 @@ OUTPUT_PATH = Path(__file__).parent / "golden_dataset.json"
 # Helpers
 # ---------------------------------------------------------------------------
 
-def _build_embeddings():
-    if EMBEDDING_PROVIDER == "local":
-        from langchain_huggingface import HuggingFaceEmbeddings
-        return HuggingFaceEmbeddings(model_name=EMBEDDING_MODEL)
-    from langchain_openai import OpenAIEmbeddings
-    return OpenAIEmbeddings(model=EMBEDDING_MODEL)
+from utils.embeddings import build_embeddings as _build_embeddings  # noqa: E402
 
 
 def _build_llm():

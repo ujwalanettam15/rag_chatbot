@@ -31,13 +31,7 @@ load_dotenv()
 # Embedding factory
 # ---------------------------------------------------------------------------
 
-def _build_embeddings():
-    if EMBEDDING_PROVIDER == "local":
-        from langchain_huggingface import HuggingFaceEmbeddings
-        return HuggingFaceEmbeddings(model_name=EMBEDDING_MODEL)
-    else:
-        from langchain_openai import OpenAIEmbeddings
-        return OpenAIEmbeddings(model=EMBEDDING_MODEL)
+from utils.embeddings import build_embeddings as _build_embeddings  # noqa: E402
 
 
 # ---------------------------------------------------------------------------
@@ -61,7 +55,31 @@ def load_documents(docs_dir: str = "./docs", url: str = None) -> list:
     if not docs:
         print(f"  No documents found in '{docs_dir}' and no URL provided.")
 
-    return docs
+    return _drop_empty_pages(docs)
+
+
+def _drop_empty_pages(docs: list, min_chars: int = 20) -> list:
+    """
+    Discard pages with no extractable text.
+
+    Scanned/image-only PDFs load fine through PyPDFLoader but yield empty
+    page_content. Without this guard they are chunked, embedded and stored as
+    blank vectors that can still be returned by retrieval — silent corpus
+    pollution that is very hard to notice later. Needs OCR to actually ingest.
+    """
+    kept, empty_by_source = [], {}
+    for doc in docs:
+        if len(doc.page_content.strip()) >= min_chars:
+            kept.append(doc)
+        else:
+            name = Path(doc.metadata.get("source", "unknown")).name
+            empty_by_source[name] = empty_by_source.get(name, 0) + 1
+
+    for name, count in empty_by_source.items():
+        print(f"  [SKIP] {name}: {count} page(s) with no extractable text "
+              f"(scanned image? needs OCR)")
+
+    return kept
 
 
 # ---------------------------------------------------------------------------

@@ -10,10 +10,11 @@ Three strategies:
 from datetime import datetime, timezone
 from pathlib import Path
 
-from langchain.text_splitter import RecursiveCharacterTextSplitter
-from langchain_community.document_loaders import PyPDFLoader, WebBaseLoader
+# langchain 1.x removed langchain.text_splitter; the splitters now live in
+# their own package.
+from langchain_text_splitters import RecursiveCharacterTextSplitter
 
-from config import CHUNK_SIZE, CHUNK_OVERLAP, EMBEDDING_MODEL, EMBEDDING_PROVIDER
+from config import CHUNK_SIZE, CHUNK_OVERLAP
 
 
 def _enrich_metadata(chunks: list) -> list:
@@ -49,20 +50,17 @@ def chunk_semantic(docs: list) -> list:
             "Run: pip install langchain-experimental"
         )
 
-    if EMBEDDING_PROVIDER == "local":
-        from langchain_community.embeddings import HuggingFaceEmbeddings
-        embeddings = HuggingFaceEmbeddings(model_name=EMBEDDING_MODEL)
-    else:
-        from langchain_openai import OpenAIEmbeddings
-        embeddings = OpenAIEmbeddings(model=EMBEDDING_MODEL)
+    from utils.embeddings import build_embeddings
 
-    splitter = SemanticChunker(embeddings)
+    # Semantic chunking splits on embedding-similarity shifts. With
+    # EMBEDDING_PROVIDER=local this runs entirely offline — no LLM, no API key.
+    splitter = SemanticChunker(build_embeddings())
     chunks = splitter.split_documents(docs)
     return _enrich_metadata(chunks)
 
 
 def chunk_markdown(docs: list) -> list:
-    from langchain.text_splitter import MarkdownHeaderTextSplitter
+    from langchain_text_splitters import MarkdownHeaderTextSplitter
 
     headers_to_split_on = [
         ("#",   "h1"),

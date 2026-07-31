@@ -50,6 +50,15 @@ SCORE_THRESHOLD    = float(os.getenv("SCORE_THRESHOLD", "0.7"))
 MMR_FETCH_K        = int(os.getenv("MMR_FETCH_K", "20"))
 MMR_LAMBDA         = float(os.getenv("MMR_LAMBDA", "0.7"))
 
-# Reranker settings
-USE_RERANKER   = os.getenv("USE_RERANKER", "false").lower() == "true"
-COHERE_API_KEY = os.getenv("COHERE_API_KEY", "")
+# Reranker settings.
+# "local" uses a sentence-transformers cross-encoder — no API key required.
+# "cohere" needs COHERE_API_KEY and the langchain-cohere package.
+USE_RERANKER      = os.getenv("USE_RERANKER", "false").lower() == "true"
+RERANKER_PROVIDER = os.getenv("RERANKER_PROVIDER", "local")
+RERANKER_MODEL    = os.getenv("RERANKER_MODEL", "cross-encoder/ms-marco-MiniLM-L-6-v2")
+COHERE_API_KEY    = os.getenv("COHERE_API_KEY", "")
+
+# Score-threshold filtering. Chroma returns a DISTANCE (lower = closer); this is
+# converted to a similarity before comparison, so the threshold reads as
+# "keep chunks at least this similar" on a 0-1 scale.
+MIN_RESULTS_AFTER_FILTER = int(os.getenv("MIN_RESULTS_AFTER_FILTER", "2"))

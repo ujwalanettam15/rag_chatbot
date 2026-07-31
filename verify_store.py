@@ -10,24 +10,29 @@ Prints:
 import random
 
 from dotenv import load_dotenv
-from langchain_community.vectorstores import Chroma
+from langchain_chroma import Chroma
 
-from config import CHROMA_PATH, EMBEDDING_MODEL, EMBEDDING_PROVIDER
+from config import CHROMA_PATH, EMBEDDING_DIMS, EMBEDDING_MODEL, EMBEDDING_PROVIDER
+from utils.embeddings import build_embeddings as _build_embeddings, store_dimensions
 
 load_dotenv()
 
 
-def _build_embeddings():
-    if EMBEDDING_PROVIDER == "local":
-        from langchain_community.embeddings import HuggingFaceEmbeddings
-        return HuggingFaceEmbeddings(model_name=EMBEDDING_MODEL)
-    else:
-        from langchain_openai import OpenAIEmbeddings
-        return OpenAIEmbeddings(model=EMBEDDING_MODEL)
-
-
 def verify():
     print(f"Connecting to ChromaDB at {CHROMA_PATH} ...\n")
+
+    # Fail loudly on a provider/store dimension mismatch. Querying a 384-dim
+    # collection with 1536-dim vectors otherwise surfaces as an opaque error
+    # deep inside Chroma, or as silently wrong results.
+    actual = store_dimensions(CHROMA_PATH)
+    if actual is not None and actual != EMBEDDING_DIMS:
+        print(f"  [ERROR] Dimension mismatch: store is {actual}-dim but "
+              f"EMBEDDING_PROVIDER={EMBEDDING_PROVIDER} produces {EMBEDDING_DIMS}-dim "
+              f"({EMBEDDING_MODEL}).")
+        print("  Either change EMBEDDING_PROVIDER in .env to match, or re-run "
+              "ingest.py to rebuild the store.")
+        return
+
     embeddings = _build_embeddings()
     vectorstore = Chroma(persist_directory=CHROMA_PATH, embedding_function=embeddings)
     collection = vectorstore._collection
