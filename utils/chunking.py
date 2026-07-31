@@ -7,19 +7,19 @@ Three strategies:
   markdown   — MarkdownHeaderTextSplitter (preserves section structure)
 """
 
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from pathlib import Path
 
 # langchain 1.x removed langchain.text_splitter; the splitters now live in
 # their own package.
 from langchain_text_splitters import RecursiveCharacterTextSplitter
 
-from config import CHUNK_SIZE, CHUNK_OVERLAP
+from config import CHUNK_OVERLAP, CHUNK_SIZE
 
 
 def _enrich_metadata(chunks: list) -> list:
     """Add source, chunk_index, chunk_size, and ingested_at to every chunk."""
-    ingested_at = datetime.now(timezone.utc).isoformat()
+    ingested_at = datetime.now(UTC).isoformat()
     for i, chunk in enumerate(chunks):
         meta = chunk.metadata
         # Normalize source to filename only
@@ -44,11 +44,11 @@ def chunk_recursive(docs: list) -> list:
 def chunk_semantic(docs: list) -> list:
     try:
         from langchain_experimental.text_splitter import SemanticChunker
-    except ImportError:
+    except ImportError as exc:
         raise ImportError(
             "langchain-experimental is required for semantic chunking. "
             "Run: pip install langchain-experimental"
-        )
+        ) from exc
 
     from utils.embeddings import build_embeddings
 
@@ -91,4 +91,18 @@ STRATEGIES = {
 def chunk_documents(docs: list, strategy: str = "recursive") -> list:
     if strategy not in STRATEGIES:
         raise ValueError(f"Unknown strategy '{strategy}'. Choose from: {list(STRATEGIES)}")
-    return STRATEGIES[strategy](docs)
+
+    chunks = STRATEGIES[strategy](docs)
+
+    # Drop empty chunks before they reach the embedder. SemanticChunker in
+    # particular can emit zero-length splits at similarity boundaries; embedding
+    # those stores blank vectors that retrieval can still return. Re-index
+    # afterwards so chunk_index stays contiguous.
+    non_empty = [c for c in chunks if c.page_content.strip()]
+    dropped = len(chunks) - len(non_empty)
+    if dropped:
+        print(f"  [SKIP] {dropped} empty chunk(s) produced by '{strategy}' strategy")
+    for i, chunk in enumerate(non_empty):
+        chunk.metadata["chunk_index"] = i
+
+    return non_empty

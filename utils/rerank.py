@@ -45,7 +45,7 @@ class CrossEncoderRerankRetriever(BaseRetriever):
             return []
         model = _cross_encoder(self.model_name)
         scores = model.predict([(query, d.page_content) for d in docs])
-        ranked = sorted(zip(docs, scores), key=lambda p: p[1], reverse=True)
+        ranked = sorted(zip(docs, scores, strict=True), key=lambda p: p[1], reverse=True)
         out = []
         for doc, score in ranked[: self.top_n]:
             # Copy so the cached store documents aren't mutated in place

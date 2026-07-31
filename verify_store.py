@@ -13,7 +13,8 @@ from dotenv import load_dotenv
 from langchain_chroma import Chroma
 
 from config import CHROMA_PATH, EMBEDDING_DIMS, EMBEDDING_MODEL, EMBEDDING_PROVIDER
-from utils.embeddings import build_embeddings as _build_embeddings, store_dimensions
+from utils.embeddings import build_embeddings as _build_embeddings
+from utils.embeddings import store_dimensions
 
 load_dotenv()
 

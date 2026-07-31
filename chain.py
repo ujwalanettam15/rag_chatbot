@@ -19,17 +19,14 @@ Usage:
   LLM_PROVIDER=openrouter EMBEDDING_PROVIDER=local python chain.py
 """
 
-import asyncio
-import os
 
 from langchain_core.output_parsers import StrOutputParser
 from langchain_core.runnables import RunnableParallel, RunnablePassthrough
 
-from config import LLM_PROVIDER, MAX_HISTORY_TURNS
+from config import MAX_HISTORY_TURNS
 from prompts import CONDENSE_PROMPT, RAG_PROMPT
 from retriever import build_retriever
 from utils.llm import build_llm, model_label
-
 
 # ---------------------------------------------------------------------------
 # Document formatter

@@ -13,8 +13,8 @@ import time
 from pathlib import Path
 
 from dotenv import load_dotenv
-from langchain_community.document_loaders import PyPDFLoader, WebBaseLoader
 from langchain_chroma import Chroma
+from langchain_community.document_loaders import PyPDFLoader, WebBaseLoader
 
 from config import (
     CHROMA_PATH,
@@ -32,7 +32,6 @@ load_dotenv()
 # ---------------------------------------------------------------------------
 
 from utils.embeddings import build_embeddings as _build_embeddings  # noqa: E402
-
 
 # ---------------------------------------------------------------------------
 # Loaders
@@ -94,7 +93,7 @@ def _delete_existing_source(vectorstore: Chroma, source_names: set[str]) -> int:
         results = collection.get(include=["metadatas"])
         ids_to_delete = [
             doc_id
-            for doc_id, meta in zip(results["ids"], results["metadatas"])
+            for doc_id, meta in zip(results["ids"], results["metadatas"], strict=True)
             if meta.get("source") in source_names
         ]
         if ids_to_delete:

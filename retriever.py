@@ -17,8 +17,6 @@ Usage:
   RETRIEVAL_STRATEGY=hybrid python retriever.py
 """
 
-import os
-import warnings
 from pathlib import Path
 
 from dotenv import load_dotenv
@@ -172,7 +170,7 @@ def build_retriever(strategy: str = RETRIEVAL_STRATEGY, chunks=None):
             from langchain_core.documents import Document
             chunks = [
                 Document(page_content=text, metadata=meta)
-                for text, meta in zip(results["documents"], results["metadatas"])
+                for text, meta in zip(results["documents"], results["metadatas"], strict=True)
             ]
 
         bm25_retriever = BM25Retriever.from_documents(chunks)
@@ -308,7 +306,7 @@ def ab_compare(queries_and_truths: list[tuple[str, str]] | None = None) -> None:
             ]
 
     print("\nA/B Retriever Comparison")
-    print("  A: MMR          (strategy=mmr, k={TOP_K})".format(TOP_K=TOP_K))
+    print(f"  A: MMR          (strategy=mmr, k={TOP_K})")
     print("  B: Hybrid       (strategy=hybrid, k=7)")
     print("  Metric: keyword-overlap recall (proxy — no LLM)\n")
     print(f"{'Query':<45} {'A (MMR)':>10} {'B (Hybrid)':>12} {'Winner':>8}")
@@ -334,7 +332,7 @@ def ab_compare(queries_and_truths: list[tuple[str, str]] | None = None) -> None:
             from langchain_core.documents import Document as _Doc
             all_chunks = [
                 _Doc(page_content=t, metadata=m)
-                for t, m in zip(results["documents"], results["metadatas"])
+                for t, m in zip(results["documents"], results["metadatas"], strict=True)
             ]
             from langchain_community.retrievers import BM25Retriever
 

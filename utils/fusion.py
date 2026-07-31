@@ -32,7 +32,7 @@ class WeightedRRFRetriever(BaseRetriever):
         scores: dict[str, float] = {}
         by_key: dict[str, Document] = {}
 
-        for docs, weight in zip(ranked_lists, self.weights):
+        for docs, weight in zip(ranked_lists, self.weights, strict=True):
             for rank, doc in enumerate(docs):
                 key = doc.page_content
                 scores[key] = scores.get(key, 0.0) + weight / (self.c + rank)

@@ -35,18 +35,16 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
 
-from utils.embeddings import build_embeddings, store_dimensions
-
 import config
 from chain import (
     ConversationalRAGChain,
     format_docs,
-    get_chain_with_sources,
     get_llm,
     serialize_sources,
 )
 from prompts import RAG_PROMPT
 from retriever import build_retriever
+from utils.embeddings import build_embeddings, store_dimensions
 
 # ---------------------------------------------------------------------------
 # Lazily-built singletons

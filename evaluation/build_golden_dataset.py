@@ -12,7 +12,6 @@ Usage:
 
 import argparse
 import json
-import os
 import sys
 from pathlib import Path
 
@@ -23,7 +22,7 @@ from dotenv import load_dotenv
 from langchain_chroma import Chroma
 from langchain_core.documents import Document
 
-from config import CHROMA_PATH, EMBEDDING_MODEL, EMBEDDING_PROVIDER, LLM_MODEL, LLM_PROVIDER
+from config import CHROMA_PATH
 
 load_dotenv()
 
@@ -53,7 +52,7 @@ def load_chunks(n: int) -> list[Document]:
     results = collection.get(include=["documents", "metadatas"])
     docs = [
         Document(page_content=text, metadata=meta)
-        for text, meta in zip(results["documents"], results["metadatas"])
+        for text, meta in zip(results["documents"], results["metadatas"], strict=True)
     ]
     # Spread sample across the collection
     step = max(1, len(docs) // n)

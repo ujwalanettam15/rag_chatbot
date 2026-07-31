@@ -47,3 +47,9 @@ python-dotenv>=1.1
 # Optional: Cohere reranking (RERANKER_PROVIDER=cohere). Not installed by
 # default — the local cross-encoder is the default and needs no key.
 # langchain-cohere>=0.4
+
+# Testing / tooling
+pytest>=8.0
+pytest-cov>=5.0
+ruff>=0.6
+httpx>=0.28                          # fastapi TestClient

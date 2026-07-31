@@ -39,6 +39,7 @@ RESULTS_PATH = Path(__file__).parent / "results.json"
 
 def _ragas_llm():
     from ragas.llms import LangchainLLMWrapper
+
     from utils.llm import build_llm
     return LangchainLLMWrapper(build_llm(temperature=0))
 
