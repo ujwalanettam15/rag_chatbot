@@ -32,6 +32,9 @@ load_dotenv()
 GOLDEN_PATH  = Path(__file__).parent / "golden_dataset.json"
 RESULTS_PATH = Path(__file__).parent / "results.json"
 
+# Exact refusal string the grounding prompt is instructed to emit.
+REFUSAL_PREFIX = "I don't have enough information"
+
 
 # ---------------------------------------------------------------------------
 # LLM / embedding factories for RAGAs (must wrap in RAGAs wrappers)
@@ -74,14 +77,30 @@ def collect_predictions(golden: list[dict]) -> list[dict]:
         q = entry["question"]
         print(f"  [{i}/{len(golden)}] {q[:70]}...")
 
-        answer = chain.invoke(q)
-        docs   = retriever.invoke(q)
+        # Retrieval first: it is local and free, so a generation failure still
+        # leaves usable retrieval data for the rows already collected.
+        docs = retriever.invoke(q)
+        try:
+            answer = chain.invoke(q)
+        except Exception as exc:  # noqa: BLE001
+            detail = str(exc)
+            if "429" in detail:
+                print(f"\n  [STOP] Rate limit hit after {len(rows)} of {len(golden)} "
+                      f"question(s). Scoring what completed.")
+                break
+            print(f"  [ERROR] {type(exc).__name__}: {detail[:120]} — skipping")
+            continue
+
         rows.append({
             "question":     q,
             "answer":       answer,
             "contexts":     [d.page_content for d in docs],
             "ground_truth": entry["ground_truth"],
         })
+
+    if not rows:
+        print("No predictions completed — nothing to score.")
+        sys.exit(1)
 
     return rows
 
@@ -154,6 +173,13 @@ def check_hallucinations(rows: list[dict]) -> list[dict]:
 
     flagged = []
     for row in rows:
+        # Skip refusals. "I don't have enough information..." is not a claim
+        # about the documents, so entailment against the context is undefined —
+        # the NLI model reliably scores it as a contradiction, producing a false
+        # positive on exactly the answers that are behaving correctly.
+        if REFUSAL_PREFIX in row["answer"]:
+            continue
+
         context = " ".join(row["contexts"])
         # Split answer into sentences (simple heuristic)
         sentences = [s.strip() for s in re.split(r"(?<=[.!?])\s+", row["answer"]) if len(s.strip()) > 10]
@@ -267,11 +293,37 @@ def run_evaluation(skip_ragas: bool = False):
     flagged = check_hallucinations(rows)
 
     # Save results
+    # Refusal behaviour is measurable without an LLM judge: out-of-scope
+    # questions should refuse, in-scope questions should not.
+    expected_refusal = {
+        e["question"] for e in golden if REFUSAL_PREFIX in e["ground_truth"]
+    }
+    refused = {r["question"] for r in rows if REFUSAL_PREFIX in r["answer"]}
+    answered_rows = [r for r in rows if r["question"] not in expected_refusal]
+
+    refusal_report = {
+        "out_of_scope_total":    len(expected_refusal),
+        "out_of_scope_refused":  len(expected_refusal & refused),
+        "in_scope_total":        len(answered_rows),
+        "in_scope_wrongly_refused": len([r for r in answered_rows if r["question"] in refused]),
+    }
+    print("\nRefusal behaviour:")
+    print(f"  out-of-scope correctly refused : "
+          f"{refusal_report['out_of_scope_refused']}/{refusal_report['out_of_scope_total']}")
+    print(f"  in-scope wrongly refused       : "
+          f"{refusal_report['in_scope_wrongly_refused']}/{refusal_report['in_scope_total']}")
+
     output = {
         "timestamp":  datetime.now().isoformat(),
         "n_questions": len(golden),
+        "n_predictions": len(rows),
         "summary":    summary,
+        "refusal": refusal_report,
         "nli_flagged": flagged,
+        # Always persist the predictions themselves. Previously these were only
+        # saved when RAGAs ran, so a --skip-ragas run discarded every answer it
+        # had just spent an LLM call generating.
+        "predictions": rows,
         "per_question": df.to_dict(orient="records") if df is not None else [],
     }
     with open(RESULTS_PATH, "w") as f:

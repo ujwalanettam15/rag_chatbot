@@ -138,11 +138,52 @@ It needs no API key and generally improves precision, at some latency cost.
 
 ## Evaluation
 
+### Latest run
+
+Corpus of 32 chunks across 4 documents; 24 golden questions; `openai/gpt-oss-20b:free`
+via OpenRouter with local `bge-small` embeddings and MMR retrieval.
+
+| | Result |
+|---|---|
+| Predictions completed | 24 / 24 |
+| NLI sentences flagged | 5 |
+| **Confirmed hallucinations** | **0** — all 5 flags were false positives |
+
+Spot-checked answers reproduced source figures exactly: the 6,499 / 812 / 813
+mushroom split, `Pprop = 1-(1-P)^n`, tree depth 4 with 24 leaves, and the
+0.5 / 0.4 / 0.3 slope probabilities — each with correct document and page
+citations.
+
+**Read the NLI flags carefully.** All five were false positives, in two distinct
+ways:
+
+- **Three numeric claims** (`99.26%`, the smoothing trend, best-at-`0.0`) match
+  ground truth exactly. `nli-deberta-v3-small` is weak at numeric entailment and
+  scored them as contradictions with 0.76–0.96 confidence.
+- **Two refusal strings** were flagged at 0.80 and 0.94 — on the *correct*
+  out-of-scope refusals. Asking an NLI model whether a context entails "I don't
+  have enough information" is a category error: a refusal is not a claim about
+  the documents. `check_hallucinations()` now skips refusals for this reason.
+
+The lesson generalises: **a flag is a candidate, not a verdict.** Treat this
+check as a cheap filter that narrows what a human reads, never as a hallucination
+count.
+
+### Running it
+
 ```bash
 python evaluation/evaluate.py --skip-ragas   # predictions + local NLI check
 python evaluation/evaluate.py                # adds RAGAs metrics (many LLM calls)
 python retriever.py --ab                     # compare MMR vs hybrid retrieval
 ```
+
+Results are written to `evaluation/results.json`, including every prediction, the
+refusal-behaviour breakdown (out-of-scope refused vs in-scope wrongly refused),
+and any NLI flags.
+
+RAGAs metrics — `faithfulness`, `answer_relevancy`, `context_recall`,
+`context_precision` — **have not been run yet**; they need several LLM calls per
+question, which exceeds a 50-request/day free tier on a 24-question set.
 
 `evaluation/golden_dataset.json` holds 24 hand-authored Q&A pairs, including
 out-of-scope probes whose expected answer is the refusal string — so the fallback
@@ -155,6 +196,15 @@ The NLI hallucination check runs locally and is always free.
 ---
 
 ## Testing
+
+```
+$ pytest -q
+68 passed
+$ ruff check .
+All checks passed!
+$ pip check
+No broken requirements found.
+```
 
 ```bash
 pytest                      # full suite
@@ -203,6 +253,13 @@ tests/                  Pytest suite (no API calls)
 - **Cohere reranking is opt-in and untested here.** The default local
   cross-encoder is the supported path; `RERANKER_PROVIDER=cohere` additionally
   requires `pip install langchain-cohere`.
+- **RAGAs metrics are unmeasured.** Only the local NLI check and refusal
+  behaviour have been evaluated so far; retrieval quality (`context_recall`,
+  `context_precision`) is still unquantified.
+- **Retrieval favours longer documents.** In a mixed corpus, a résumé-style query
+  returned only 2 of 5 chunks from the résumé — denser academic prose scored
+  higher on generic phrasing. Metadata filtering per source, or `hybrid`
+  retrieval, mitigates this.
 - **`langchain` 1.x is required.** Under `langchain-core` 1.x the
   `langchain.retrievers` tree moved to `langchain_classic`; this project depends
   on neither, implementing fusion and reranking directly instead. Keep
