@@ -138,36 +138,69 @@ It needs no API key and generally improves precision, at some latency cost.
 
 ## Evaluation
 
-### Latest run
+### What was run
 
-Corpus of 32 chunks across 4 documents; 24 golden questions; `openai/gpt-oss-20b:free`
-via OpenRouter with local `bge-small` embeddings and MMR retrieval.
-
-| | Result |
+| | |
 |---|---|
-| Predictions completed | 24 / 24 |
-| NLI sentences flagged | 5 |
-| **Confirmed hallucinations** | **0** — all 5 flags were false positives |
+| Corpus | 32 chunks across 4 PDFs |
+| Questions | 24 hand-authored, incl. 3 out-of-scope probes |
+| Generation | `openai/gpt-oss-20b:free` via OpenRouter, `temperature=0` |
+| Embeddings | `BAAI/bge-small-en-v1.5` (384d, local) |
+| Retrieval | MMR — `k=5`, `fetch_k=20`, `lambda_mult=0.7` |
+| Date | 2026-07-31 |
 
-Spot-checked answers reproduced source figures exactly: the 6,499 / 812 / 813
+### Results
+
+| Metric | Result | How to read it |
+|---|---|---|
+| Predictions completed | **24 / 24** | No errors, timeouts, or empty answers. |
+| Out-of-scope probes refused | **2 confirmed** | Flags 4-5 below *are* the refusal string, firing on two questions the corpus can't answer. |
+| Sentences flagged by NLI | **5** | Candidates for human review, *not* a hallucination count. |
+| Confirmed hallucinations | **0** | All 5 flags reviewed by hand; all 5 were false positives. |
+
+Spot-checked answers reproduced source figures exactly — the 6,499 / 812 / 813
 mushroom split, `Pprop = 1-(1-P)^n`, tree depth 4 with 24 leaves, and the
-0.5 / 0.4 / 0.3 slope probabilities — each with correct document and page
-citations.
+0.5 / 0.4 / 0.3 slope probabilities — each with the correct document and page
+citation.
 
-**Read the NLI flags carefully.** All five were false positives, in two distinct
-ways:
+### Every flag, reviewed
 
-- **Three numeric claims** (`99.26%`, the smoothing trend, best-at-`0.0`) match
-  ground truth exactly. `nli-deberta-v3-small` is weak at numeric entailment and
-  scored them as contradictions with 0.76–0.96 confidence.
-- **Two refusal strings** were flagged at 0.80 and 0.94 — on the *correct*
-  out-of-scope refusals. Asking an NLI model whether a context entails "I don't
-  have enough information" is a category error: a refusal is not a claim about
-  the documents. `check_hallucinations()` now skips refusals for this reason.
+A flag is a *candidate*, not a verdict. All five were checked against ground
+truth by hand:
 
-The lesson generalises: **a flag is a candidate, not a verdict.** Treat this
-check as a cheap filter that narrows what a human reads, never as a hallucination
-count.
+| # | Flagged sentence (abridged) | Score | Verdict |
+|---|---|---|---|
+| 1 | "…test accuracy of **99.26%** … with no smoothing" | 0.950 | ✅ Correct — matches ground truth exactly |
+| 2 | "…dropped from 99.26% at smoothing 0.0 to 93.97% at 5.0" | 0.959 | ✅ Correct — matches Table 1 |
+| 3 | "Best performance was achieved with no smoothing (0.0)" | 0.764 | ✅ Correct — matches ground truth |
+| 4 | "I don't have enough information to answer that…" | 0.797 | ✅ Correct refusal — GPU question is out of scope |
+| 5 | "I don't have enough information to answer that…" | 0.941 | ✅ Correct refusal — GPA is not in the corpus |
+
+Two distinct failure modes in the *checker*, not the chatbot:
+
+- **Flags 1-3 — numeric entailment.** `nli-deberta-v3-small` is weak at deciding
+  whether a number in a sentence is entailed by a number in the context, and
+  scored three exactly-correct figures as contradictions at 0.76-0.96 confidence.
+  A small NLI model is a cheap filter, not an oracle.
+- **Flags 4-5 — refusals are not claims.** Asking an NLI model whether a context
+  entails "I don't have enough information" is a category error: a refusal makes
+  no assertion about the documents, so entailment is undefined. This fired on
+  exactly the answers that were behaving correctly.
+  **Fixed:** `check_hallucinations()` now skips refusals before scoring, so a
+  re-run of this evaluation would flag 3, not 5.
+
+### Not measured yet
+
+**The refusal breakdown was not recorded for this run.** The two-rate report
+(out-of-scope refused vs. in-scope wrongly refused) was added to the harness
+*after* this run finished, so `results.json` predates it. The next run will
+record both rates; until then, the only refusal evidence is flags 4-5 above.
+
+RAGAs metrics — `faithfulness`, `answer_relevancy`, `context_recall`,
+`context_precision` — **have not been run.** They cost several LLM calls per
+question, which exceeds a 50-request/day free tier on a 24-question set.
+Retrieval quality is therefore still unquantified; the numbers above cover
+answer correctness and refusal behaviour only.
 
 ### Running it
 
@@ -177,21 +210,16 @@ python evaluation/evaluate.py                # adds RAGAs metrics (many LLM call
 python retriever.py --ab                     # compare MMR vs hybrid retrieval
 ```
 
-Results are written to `evaluation/results.json`, including every prediction, the
-refusal-behaviour breakdown (out-of-scope refused vs in-scope wrongly refused),
-and any NLI flags.
+| Step | Cost |
+|---|---|
+| `--skip-ragas` | 1 LLM call per question (24 total) |
+| Full RAGAs | 4 metrics × several calls per question |
+| NLI hallucination check | Free — runs locally, no API |
 
-RAGAs metrics — `faithfulness`, `answer_relevancy`, `context_recall`,
-`context_precision` — **have not been run yet**; they need several LLM calls per
-question, which exceeds a 50-request/day free tier on a 24-question set.
-
-`evaluation/golden_dataset.json` holds 24 hand-authored Q&A pairs, including
-out-of-scope probes whose expected answer is the refusal string — so the fallback
-path is measured, not assumed.
-
-`--skip-ragas` costs one LLM call per question. Full RAGAs scores four metrics per
-question and costs several times that; budget accordingly on metered providers.
-The NLI hallucination check runs locally and is always free.
+Full output is written to `evaluation/results.json`: every prediction, the
+refusal breakdown, and any NLI flags. `evaluation/golden_dataset.json` holds the
+24 Q&A pairs, including the out-of-scope probes whose expected answer *is* the
+refusal string — so the fallback path is measured, not assumed.
 
 ---
 
@@ -253,9 +281,9 @@ tests/                  Pytest suite (no API calls)
 - **Cohere reranking is opt-in and untested here.** The default local
   cross-encoder is the supported path; `RERANKER_PROVIDER=cohere` additionally
   requires `pip install langchain-cohere`.
-- **RAGAs metrics are unmeasured.** Only the local NLI check and refusal
-  behaviour have been evaluated so far; retrieval quality (`context_recall`,
-  `context_precision`) is still unquantified.
+- **RAGAs metrics are unmeasured.** Only the local NLI check has been run;
+  retrieval quality (`context_recall`, `context_precision`) is still
+  unquantified, and the refusal-rate breakdown has yet to be recorded.
 - **Retrieval favours longer documents.** In a mixed corpus, a résumé-style query
   returned only 2 of 5 chunks from the résumé — denser academic prose scored
   higher on generic phrasing. Metadata filtering per source, or `hybrid`
