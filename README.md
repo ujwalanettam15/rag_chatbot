@@ -1,8 +1,11 @@
-# RAG Chatbot
+# Grounded Document Q&A RAG Pipeline
 
-Document question-answering over your own PDFs. Answers are grounded in retrieved
-text and cite the source document and page; when the corpus doesn't contain an
-answer, the model says so instead of guessing.
+Ask questions over your PDFs through a LangChain RAG pipeline backed by a
+ChromaDB vector database. The retriever has three swappable strategies: dense
+similarity search, MMR, and hybrid BM25 plus dense search. An optional local
+cross-encoder reranks retrieved passages. A grounding prompt limits answers to
+the retrieved text, cites the source document and page, and refuses when the
+documents do not support an answer.
 
 Runs **fully offline for everything except answer generation** — embeddings,
 retrieval, reranking and chunking are all local, so only the final LLM call needs
@@ -138,6 +141,12 @@ It needs no API key and generally improves precision, at some latency cost.
 
 ## Evaluation
 
+The golden-question run checks whether answers stay grounded in the retrieved
+documents and whether the prompt refuses unsupported questions. A local NLI
+cross-encoder scores answer sentences against their retrieved source text, and
+flagged contradictions are checked by hand. This review needs no additional
+LLM API calls.
+
 ### What was run
 
 | | |
@@ -188,6 +197,10 @@ Two distinct failure modes in the *checker*, not the chatbot:
   exactly the answers that were behaving correctly.
   **Fixed:** `check_hallucinations()` now skips refusals before scoring, so a
   re-run of this evaluation would flag 3, not 5.
+
+The same evaluation also exposed a reporting flaw: a `--skip-ragas` run did not
+save its predictions. The harness now persists each answer and its retrieved
+context, so flagged claims can be reviewed against their sources after the run.
 
 ### Not measured yet
 
